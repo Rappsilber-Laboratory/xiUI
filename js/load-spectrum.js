@@ -46,13 +46,14 @@ function showFragmentationWarnings(match) {
 const stubWarningsShown = new WeakSet();
 
 /**
- * Crosslinker cleavage stubs for an mzIdentML match, from its protocol's search modifications:
- * each crosslinker modification of a peptide names its search modification (MS:1003393), which
- * lists the stubs (MS:1003390). A looplink peptide gets the stubs of both of its crosslinker
- * modifications.
+ * Crosslinker cleavage stubs for an mzIdentML match. A crosslinker modification of a peptide that
+ * records its own stubs (MS:1003390) uses those. Otherwise it names its protocol's search
+ * modification (MS:1003393), which lists the stubs (MS:1003390). A looplink peptide gets the stubs
+ * of both of its crosslinker modifications. Stubs are kept as recorded, in order, without exact
+ * duplicates; nothing is validated or added.
  * @param {SpectrumMatch} match - The spectrum match
  * @returns {{stubs1: Array<string>, stubs2: Array<string>, unresolved: boolean}} unresolved is true
- *  if a crosslinker modification could not be matched to a search modification
+ *  if a crosslinker modification without its own stubs could not be matched to a search modification
  */
 export function crosslinkerStubs(match) {
     const sip = match.spectrumIdentificationProtocol;
@@ -64,7 +65,10 @@ export function crosslinkerStubs(match) {
         }
         for (const mod of peptide.crosslinkerModifications) {
             const ref = mod.searchModificationRef;
-            const found = (sip && ref !== undefined && ref !== null) ? sip.crosslinkerStubs(ref) : undefined;
+            let found = mod.stubDefinitions;
+            if (found.length === 0) {
+                found = (sip && ref !== undefined && ref !== null) ? sip.crosslinkerStubs(ref) : undefined;
+            }
             if (found === undefined) {
                 unresolved = true;
                 continue;
