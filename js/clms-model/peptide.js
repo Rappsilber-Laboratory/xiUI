@@ -1,3 +1,12 @@
+/**
+ * A recorded MS:1003390 value (missing, one string, or a list) as a list of its non-empty strings, as recorded
+ * @param {*} value - The recorded value
+ * @returns {Array<string>}
+ */
+function stubList(value) {
+    return (Array.isArray(value) ? value : [value]).filter(v => typeof v === "string" && v !== "");
+}
+
 export class Peptide {
     // The fields of the raw peptide JSON that are used, copied out of it at construction so the raw
     // object itself (and its m_ps / m_ms arrays, which #modifications duplicates) isn't kept.
@@ -35,7 +44,7 @@ export class Peptide {
 
     /**
      * Canonical, source-agnostic modification list resolved once at
-     * construction. Each entry: {pos, name, mass, isCrosslinker, searchModificationRef}.
+     * construction. Each entry: {pos, name, mass, isCrosslinker, searchModificationRef, stubDefinitions}.
      * All modification getters read from this so nothing downstream branches
      * on data source.
      * @type {Array<Object>}
@@ -80,7 +89,7 @@ export class Peptide {
      * Resolve the raw m_ps/m_as (and m_ms) into the canonical modification list.
      * @param {Object} json - Raw peptide data object
      * @param {Array<Object>} [searchModifications] - xi2 config mod list, or undefined for mzIdentML
-     * @returns {Array<Object>} [{pos, name, mass, isCrosslinker, searchModificationRef}]
+     * @returns {Array<Object>} [{pos, name, mass, isCrosslinker, searchModificationRef, stubDefinitions}]
      * @private
      */
     #resolveModifications(json, searchModifications){
@@ -99,7 +108,8 @@ export class Peptide {
                     name: def ? def.name : String(ref),
                     mass: def ? def.mass : undefined,
                     isCrosslinker: false,
-                    searchModificationRef: undefined
+                    searchModificationRef: undefined,
+                    stubDefinitions: []
                 };
             } else {
                 // mzIdentML: ref is a CV-term object {accession: name}.
@@ -113,7 +123,10 @@ export class Peptide {
                     isCrosslinker,
                     // MS:1003393 search modification id ref: the protocol's search modification
                     // (MS:1003392) this is, which holds e.g. the crosslinker's cleavage stubs
-                    searchModificationRef: ref["MS:1003393"]
+                    searchModificationRef: ref["MS:1003393"],
+                    // MS:1003390 crosslinker cleavage stubs recorded on this modification itself
+                    // (one is stored as a string, several as a list), as recorded
+                    stubDefinitions: stubList(ref["MS:1003390"])
                 };
             }
         });
@@ -176,7 +189,7 @@ export class Peptide {
 
     /**
      * Get the canonical, source-agnostic modification list.
-     * @returns {Array<Object>} [{pos, name, mass, isCrosslinker, searchModificationRef}]
+     * @returns {Array<Object>} [{pos, name, mass, isCrosslinker, searchModificationRef, stubDefinitions}]
      */
     get modifications() {
         return this.#modifications;
@@ -248,7 +261,7 @@ export class Peptide {
 
     /**
      * The crosslinker modifications of this peptide (two for a looplink)
-     * @returns {Array<Object>} [{pos, name, mass, isCrosslinker, searchModificationRef}]
+     * @returns {Array<Object>} [{pos, name, mass, isCrosslinker, searchModificationRef, stubDefinitions}]
      */
     get crosslinkerModifications() {
         return this.#modifications.filter(mod => mod.isCrosslinker);
