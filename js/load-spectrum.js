@@ -1,6 +1,7 @@
 import * as _ from "underscore";
 import {showMessage} from "./ui-utils/message-popup";
 import {DEFAULT_LOSSES, lossObjects} from "./clms-model/mzidentml-metadata/spectrum-identification-protocol";
+import {addStubs, cvValues, protocolFallback, protocolHasStubs, readableStubs, referencedStubs, stubKey, stubMessages} from "./stub-fallback";
 
 /**
  * Protocols whose ion series / neutral loss warnings have already been shown (once per protocol per page)
@@ -40,70 +41,151 @@ function showFragmentationWarnings(match) {
 }
 
 /**
- * Protocols whose "crosslinker stubs not found" warning has already been shown (once per protocol per page)
- * @type {WeakSet<Object>}
+ * Message types already shown, per protocol (each at most once per protocol per page)
+ * @type {WeakMap<Object, Set<string>>}
  */
-const stubWarningsShown = new WeakSet();
+const stubMessagesShown = new WeakMap();
+
+// fallback outcomes meaning that a crosslinker modification without its own stubs or reference got none
+const FAILED = ["unidentifiedReagent", "noFallbackCandidate"];
 
 /**
  * Crosslinker cleavage stubs for an mzIdentML match. A crosslinker modification of a peptide that
  * records its own stubs (MS:1003390) uses those. Otherwise it names its protocol's search
- * modification (MS:1003393), which lists the stubs (MS:1003390). A looplink peptide gets the stubs
- * of both of its crosslinker modifications. Stubs are kept as recorded, in order, without exact
- * duplicates; nothing is validated or added.
+ * modification(s) (MS:1003393), which list the stubs (MS:1003390). Otherwise (neither) the
+ * protocol-level fallback applies (see protocolFallback); a peptide with no stubs of its own or by
+ * reference whose stubs come from the fallback gets all the match's stubs. A looplink peptide gets the
+ * stubs of both of its crosslinker modifications. Where sources disagree, all of their stubs are used.
+ * Stubs are kept as recorded, in order, without exact duplicates; only stubs the annotator cannot read
+ * are dropped, and nothing is added.
  * @param {SpectrumMatch} match - The spectrum match
  * @returns {{stubs1: Array<string>, stubs2: Array<string>, unresolved: boolean}} unresolved is true
  *  if a crosslinker modification without its own stubs could not be matched to a search modification
+ *  (or, without a reference, the protocol-level fallback could not identify its reagent and the match
+ *  has no other stubs)
  */
 export function crosslinkerStubs(match) {
-    const sip = match.spectrumIdentificationProtocol;
-    let unresolved = false;
-    const peptideStubs = function (peptide) {
-        const stubs = [];
-        if (!peptide) {
-            return stubs;
-        }
-        for (const mod of peptide.crosslinkerModifications) {
-            const ref = mod.searchModificationRef;
-            let found = mod.stubDefinitions;
-            if (found.length === 0) {
-                found = (sip && ref !== undefined && ref !== null) ? sip.crosslinkerStubs(ref) : undefined;
-            }
-            if (found === undefined) {
-                unresolved = true;
-                continue;
-            }
-            for (const stub of found) {
-                if (!stubs.includes(stub)) {
-                    stubs.push(stub);
-                }
-            }
-        }
-        return stubs;
-    };
-    const stubs1 = peptideStubs(match.matchedPeptides[0]);
-    const stubs2 = peptideStubs(match.matchedPeptides[1]);
+    const {stubs1, stubs2, unresolved} = resolveStubs(match);
     return {stubs1, stubs2, unresolved};
 }
 
 /**
- * Show, once per protocol, that a match's crosslinker could not be matched to a search
- * modification of a protocol that has crosslinker cleavage stubs, so stubs may be missing from
- * its annotation. (If the protocol has no stubs at all, nothing is missing and nothing is shown.)
+ * The formatting warnings (plain text) for a match's crosslinker cleavage stubs, at most one per type
+ * @param {SpectrumMatch} match - The spectrum match
+ * @returns {Array<{code: string, text: string}>}
+ */
+export const crosslinkerStubMessages = match => resolveStubs(match).messages;
+
+/**
+ * See crosslinkerStubs
+ * @param {SpectrumMatch} match - The spectrum match
+ * @returns {{stubs1: Array<string>, stubs2: Array<string>, unresolved: boolean, messages: Array<{code: string, text: string}>}}
+ */
+function resolveStubs(match) {
+    const sip = match.spectrumIdentificationProtocol;
+    const searchModifications = (sip && sip.searchModifications) || [];
+    const notes = []; // [message type, ...arguments]
+    let unresolved = false;
+    const fallback = protocolFallback(match, searchModifications);
+    const peptides = [match.matchedPeptides[0], match.matchedPeptides[1]];
+    // explicit: stubs from the peptide's own MS:1003390 or its reference(s); fallback: a modification had neither
+    const sides = peptides.map(peptide => {
+        const side = {stubs: [], explicit: false, fallback: false};
+        for (const mod of peptide ? peptide.crosslinkerModifications : []) {
+            const own = readableStubs(mod.stubDefinitions, "a peptide", notes);
+            const refs = cvValues(mod.searchModificationRef).filter(v => typeof v === "string" || typeof v === "number").map(String);
+            if (own.length) {
+                side.explicit = true;
+                addStubs(side.stubs, own);
+            } else if (refs.length) {
+                const referenced = referencedStubs(searchModifications, refs);
+                side.explicit = side.explicit || referenced.stubs.length > 0;
+                unresolved = unresolved || !sip || referenced.notes.some(n => n[0] === "brokenReference");
+                notes.push(...referenced.notes);
+                addStubs(side.stubs, referenced.stubs);
+            } else {
+                side.fallback = true;
+                addStubs(side.stubs, fallback.stubs);
+            }
+        }
+        return side;
+    });
+    if (peptides[1]) {
+        const annotated = peptides.filter(p => p.crosslinkerModifications.length).length;
+        const mass = Number(match.crosslinkerModMass());
+        if (annotated === 0 && Number.isFinite(mass) && mass !== 0) { // else non-covalent / co-isolated: nothing
+            if (fallback.reagents > 1) {
+                notes.push(["noDonorAcceptor"]);
+            } else {
+                if (fallback.stubs.length) {
+                    notes.push(["noDonorAcceptorProtocolStubs"]);
+                }
+                notes.push(...fallback.notes);
+                sides.forEach(side => {
+                    side.fallback = true;
+                    addStubs(side.stubs, fallback.stubs);
+                });
+            }
+        } else if (annotated === 1) {
+            notes.push(["oneSidedAnnotation"]);
+        }
+    }
+    if (sides.some(s => s.fallback)) {
+        // a failed fallback is silent (and nothing is missing) when the match has stubs from elsewhere: one-sided
+        const oneSided = sides.some(s => s.explicit && s.stubs.length);
+        notes.push(...fallback.notes.filter(n => !(oneSided && FAILED.includes(n[0]))));
+        unresolved = unresolved || (!oneSided && (!sip || fallback.notes.some(n => FAILED.includes(n[0]))));
+    }
+    // a peptide whose stubs come only from the fallback is searched with all the match's stubs
+    const catalogue = [];
+    sides.forEach(s => addStubs(catalogue, s.stubs));
+    sides.filter(s => s.fallback && !s.explicit).forEach(s => {
+        s.stubs = catalogue.slice();
+    });
+    // a label names one stub of the crosslinker: check across both peptides
+    const byLabel = new Map(); // label -> (key -> first text)
+    for (const stub of catalogue) {
+        const texts = byLabel.get(stub.split(":")[0]) || new Map();
+        byLabel.set(stub.split(":")[0], texts.set(stubKey(stub), texts.get(stubKey(stub)) || stub));
+    }
+    for (const [label, texts] of byLabel) {
+        if (texts.size > 1) {
+            notes.push(["conflictingDefinition", label, Array.from(texts.values())]);
+        }
+    }
+    // missing protocol stubs matter only if the protocol has some; a one-sided annotation only if stubs are in play
+    const quiet = protocolHasStubs(searchModifications) ? [] : ["brokenReference", "noDonorAcceptor", ...FAILED]
+        .concat(catalogue.length ? [] : ["oneSidedAnnotation"]);
+    const messages = [];
+    for (const [code, ...args] of sip ? notes : []) {
+        if (!quiet.includes(code) && !messages.some(m => m.code === code)) {
+            messages.push({code, text: stubMessages[code](sip.spectrumIdentificationProtocolRef, ...args)});
+        }
+    }
+    return {stubs1: sides[0].stubs, stubs2: sides[1].stubs, unresolved, messages};
+}
+
+/**
+ * Show the crosslinker cleavage stub formatting warnings for this match, each type at most once per
+ * protocol per page
  * @param {SpectrumMatch} match - The spectrum match being annotated
  * @returns {void}
  */
-function showStubWarning(match) {
+function showStubWarnings(match) {
     const sip = match.spectrumIdentificationProtocol;
-    if (!sip || !sip.hasCrosslinkerStubs || stubWarningsShown.has(sip) || !crosslinkerStubs(match).unresolved) {
+    if (!sip) {
         return;
     }
-    stubWarningsShown.add(sip);
-    const message = "Spectrum annotation (protocol " + _.escape(String(sip.spectrumIdentificationProtocolRef))
-        + "): a crosslinker modification could not be matched to one of the protocol's search modifications"
-        + " (no or unknown search modification id ref), so crosslinker cleavage stubs may be missing from the annotation.";
-    console.warn(message);
-    showMessage(message, "warning");
+    if (!stubMessagesShown.has(sip)) {
+        stubMessagesShown.set(sip, new Set());
+    }
+    const shown = stubMessagesShown.get(sip);
+    const messages = crosslinkerStubMessages(match).filter(m => !shown.has(m.code));
+    if (messages.length) {
+        messages.forEach(m => shown.add(m.code));
+        console.warn(messages.map(m => m.text).join("\n"));
+        showMessage(messages.map(m => _.escape(m.text)).join("<br>"), "warning");
+    }
 }
 
 /**
@@ -178,7 +260,7 @@ export const loadSpectrum = function (match) {
     }
     if (json_request.annotation.config === undefined) { // mzIdentML style: ion series / losses come from the SIP
         showFragmentationWarnings(match);
-        showStubWarning(match);
+        showStubWarnings(match);
     }
 
     this.get("xispec_wrapper").loadSpectrum(
