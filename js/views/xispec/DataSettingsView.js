@@ -317,7 +317,9 @@ export const DataSettingsView = SettingsView.extend({
     },
 
     applyCustomCfg: function () {
-        let json = this.model.get("JSONrequest");
+        // a copy, so the request of the shown spectrum stays unchanged (structuredClone, unlike $.extend,
+        // keeps keys whose value is undefined, so the request is sent with the same key order)
+        let json = structuredClone(this.model.get("JSONrequest"));
         json.annotation.custom = $("#xispec_settingsCustomCfg-input").val().split("\n");
         xiSPECUI.vent.trigger("requestAnnotation", json);
         this.displayModel.set("changedAnnotation", true);
@@ -345,7 +347,7 @@ export const DataSettingsView = SettingsView.extend({
         }
 
 
-        json_request["annotation"]["custom"] = this.displayModel.get("JSONdata").annotation.custom;
+        json_request["annotation"]["custom"] = structuredClone(this.displayModel.get("JSONdata").annotation.custom);
         json_request["annotation"]["precursorMZ"] = this.displayModel.precursor.expMz;
         json_request["annotation"]["returnModSyntax"] = "Xmod";
         xiSPECUI.vent.trigger("requestAnnotation", json_request);
@@ -357,7 +359,7 @@ export const DataSettingsView = SettingsView.extend({
 
     form_to_json_request_xi2: function (form) {
 
-        let xi2_request = this.model.get("JSONrequest");
+        let xi2_request = structuredClone(this.model.get("JSONrequest")); // a copy, see applyCustomCfg
         let xi2_config = xi2_request.annotation.config;
         // convert form to json
         // peptides & linkSites block
