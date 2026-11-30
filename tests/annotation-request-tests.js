@@ -4,6 +4,7 @@ import {Peptide} from "../js/clms-model/peptide";
 import {arrayifyPeptide, buildAnnotationRequest, convert_to_json_request, crosslinkerStubs} from "../js/load-spectrum";
 import {SpectrumIdentificationProtocol} from "../js/clms-model/mzidentml-metadata/spectrum-identification-protocol";
 import {SearchModification} from "../js/clms-model/mzidentml-metadata/search-modification";
+import {DataSettingsView} from "../js/views/xispec/DataSettingsView";
 
 /**
  * Tests of the annotation request xiVIEW sends to the annotator (via
@@ -105,6 +106,25 @@ function fakeMzidMatch(peptides, overrides = {}) {
         ionTypes: () => [{type: "bIon"}, {type: "yIon"}],
         ...overrides
     };
+}
+
+/**
+ * A detached <form> with the given inputs, as the spectrum settings form (DataSettingsView) has them.
+ * A value that is an array gives one input per element (e.g. "mods[]").
+ * @param {Object<string, string|Array<string>>} fields - input name -> value(s)
+ * @returns {HTMLFormElement}
+ */
+function settingsForm(fields) {
+    const form = document.createElement("form");
+    for (const [name, value] of Object.entries(fields)) {
+        for (const v of Array.isArray(value) ? value : [value]) {
+            const input = document.createElement("input");
+            input.name = name;
+            input.value = v;
+            form.appendChild(input);
+        }
+    }
+    return form;
 }
 
 export async function testSetup() {
@@ -651,6 +671,24 @@ export async function testSetup() {
         });
         const alerts = withAlertStub(() => buildAnnotationRequest(fakeMzidMatch([pep])));
         assert.deepEqual(alerts, ["Failed: modification mass is undefined"]);
+    });
+
+    module("Spectrum settings form (DataSettingsView)");
+
+    const validForm = (peps) => settingsForm({peps, clModMass: "158.0038", preCharge: "3", ms2Tol: "20"});
+
+    test("a modification name with a mass appended after \"_\" passes the form check", function (assert) {
+        const check = DataSettingsView.prototype.checkInputsForValidity;
+        let ok;
+        const alerts = withAlertStub(() => {
+            ok = check.call({}, validForm("AK(xlink:dsso_54.0105647)T#;K(xlink:dsso_minus18.01)MR#"));
+        });
+        assert.true(ok);
+        assert.deepEqual(alerts, []);
+        withAlertStub(() => {
+            ok = check.call({}, validForm("AK$T#"));
+        });
+        assert.false(ok, "other characters are still rejected");
     });
 
     module("Annotation request: golden files");
