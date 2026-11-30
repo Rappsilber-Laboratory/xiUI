@@ -617,13 +617,29 @@ export async function testSetup() {
             {spectrumIdentificationProtocol: sip})).unresolved);
     });
 
-    test("MS:1003390 on the peptide's own modification is not used", function (assert) {
+    test("MS:1003390 on the peptide's own modification is used (the spec allows it there)", function (assert) {
         const pep = new Peptide({id: 1, u_id: "1", seq: "AKT", m_ps: [2],
             m_as: [{"MS:1002509": 1, "MS:1003390": "A:54.01056:S"}], m_ms: [158.0038], cl_m: 158.0038});
         const sip = sipWithSearchMods([["XL_donor", dsso]]);
         const match = fakeMzidMatch([pep], {spectrumIdentificationProtocol: sip});
-        assert.deepEqual(buildAnnotationRequest(match).annotation.crosslinker.stubs1, []);
-        assert.ok(crosslinkerStubs(match).unresolved, "no search modification id ref: unresolved");
+        assert.deepEqual(wire(buildAnnotationRequest(match)).annotation.crosslinker.stubs1, ["A:54.01056:S"],
+            "one stub (stored as a string): sent as a list");
+        assert.notOk(crosslinkerStubs(match).unresolved, "own stubs: resolved without a reference");
+    });
+
+    test("own MS:1003390 stubs take precedence over the search modification's; without them the reference is used", function (assert) {
+        const sip = sipWithSearchMods([["XL_donor", dsso], ["XL_acceptor", dsso]]);
+        const own = ["A:54.0105647:ST", "A:54.0105647:ST", "S:103.9932001:A"];
+        const peps = [
+            new Peptide({id: 1, u_id: "1", seq: "AKT", m_ps: [2],
+                m_as: [{"MS:1002509": 1, "MS:1003393": "XL_donor", "MS:1003390": own}], m_ms: [158.0038], cl_m: 158.0038}),
+            new Peptide({id: 2, u_id: "1", seq: "KMR", m_ps: [1],
+                m_as: [{"MS:1002510": 1, "MS:1003393": "XL_acceptor"}], m_ms: [0], cl_m: 0}),
+        ];
+        const stubs = crosslinkerStubs(fakeMzidMatch(peps, {spectrumIdentificationProtocol: sip}));
+        assert.deepEqual(stubs.stubs1, ["A:54.0105647:ST", "S:103.9932001:A"], "own stubs, exact duplicates dropped");
+        assert.deepEqual(stubs.stubs2, dsso, "no own stubs: by reference");
+        assert.notOk(stubs.unresolved);
     });
 
     test("crosslinker mod whose search modification can't be found, or is ambiguous: no stubs, unresolved", function (assert) {
@@ -689,6 +705,34 @@ export async function testSetup() {
             ok = check.call({}, validForm("AK$T#"));
         });
         assert.false(ok, "other characters are still rejected");
+    });
+
+    // form_to_json_request (mzIdentML Apply) with the form holding the given peptides and crosslinker mass,
+    // and the shown request's crosslinker block
+    const applyMzid = (peps, clModMass, storedPeptides, storedCrosslinker) => {
+        const form = settingsForm({peps, clModMass, preCharge: "3", ms2Tol: "20", tolUnit: "ppm"});
+        const stored = {Peptides: storedPeptides, annotation: {crosslinker: storedCrosslinker}};
+        return DataSettingsView.prototype.form_to_json_request.call({model: {get: () => stored}}, form)
+            .annotation.crosslinker;
+    };
+    const residues = (seq) => ({sequence: seq.split("").map(aa => ({aminoAcid: aa, Modification: ""}))});
+
+    test("mzIdentML Apply keeps the stubs while the peptides and crosslinker mass are unchanged", function (assert) {
+        const stored = {modMass: 158.0038, stubs1: dsso, stubs2: ["O:0:S"]};
+        const cl = applyMzid("AK#T;K#MR", "158.0038", [residues("AKT"), residues("KMR")], stored);
+        assert.deepEqual(cl, {modMass: "158.0038", stubs1: dsso, stubs2: ["O:0:S"]});
+        assert.notStrictEqual(cl.stubs1, stored.stubs1, "a copy, not the shown request's list");
+        const withMods = applyMzid("AK#T(ox);K#M(ox)R", "158.0038", [residues("AKT"), residues("KMR")], stored);
+        assert.deepEqual(withMods.stubs1, dsso, "modifications don't matter, only the residues");
+    });
+
+    test("mzIdentML Apply drops the stubs when the peptides or crosslinker mass change", function (assert) {
+        const stored = {modMass: 158.0038, stubs1: dsso, stubs2: dsso};
+        const peps = [residues("AKT"), residues("KMR")];
+        assert.deepEqual(applyMzid("AK#T;K#MR", "158.1", peps, stored), {modMass: "158.1"}, "mass changed");
+        assert.deepEqual(applyMzid("AK#S;K#MR", "158.0038", peps, stored), {modMass: "158.0038"}, "residue changed");
+        assert.deepEqual(applyMzid("K#MR;AK#T", "158.0038", peps, stored), {modMass: "158.0038"}, "peptides swapped");
+        assert.deepEqual(applyMzid("AK#T", "158.0038", peps, stored), {modMass: "158.0038"}, "a peptide removed");
     });
 
     module("Annotation request: golden files");
