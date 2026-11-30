@@ -454,6 +454,8 @@ export const DataSettingsView = SettingsView.extend({
         xi2_config.crosslinker[cl_id].mass = parseFloat(form["clModMass"].value);
         // xi2 config - tolerance
         xi2_config.ms2_tol = form["ms2Tol"].value + form["tolUnit"].value;
+        // precursor charge, as for mzIdentML (form_to_json_request)
+        xi2_request.annotation.precursorCharge = parseInt(form["preCharge"].value);
 
         // annotation block - JSON assembly
         xi2_request.Peptides = peptidesJSON;

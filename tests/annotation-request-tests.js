@@ -881,6 +881,16 @@ export async function testSetup() {
         assert.deepEqual(stored, before, "the shown request is unchanged");
     });
 
+    test("xi2 Apply sends the precursor charge entered in the form", function (assert) {
+        const stored = {Peptides: [], LinkSite: [], peaks: [],
+            annotation: {crosslinkerID: 0, precursorCharge: 3, config: {modification: {modifications: []},
+                fragmentation: {losses: []}, crosslinker: [{name: "BS3", mass: 138.068}], ms2_tol: "20ppm"}}};
+        const form = settingsForm({peps: "AK#T;K#MR", clModMass: "138.068", preCharge: "4", ms2Tol: "20", tolUnit: "ppm"});
+        const sent = DataSettingsView.prototype.form_to_json_request_xi2.call({model: {get: () => stored}}, form);
+        assert.strictEqual(sent.annotation.precursorCharge, 4);
+        assert.strictEqual(stored.annotation.precursorCharge, 3, "the shown request is unchanged");
+    });
+
     module("Annotation request: golden files");
 
     const goldenCases = [
