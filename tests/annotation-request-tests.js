@@ -1,7 +1,8 @@
 import {module, test, start} from "qunit";
 import {loadTestData, loadXi2TestData} from "./test-helper";
 import {Peptide} from "../js/clms-model/peptide";
-import {arrayifyPeptide, buildAnnotationRequest, convert_to_json_request, crosslinkerStubs} from "../js/load-spectrum";
+import {arrayifyPeptide, buildAnnotationRequest, convert_to_json_request, crosslinkerStubMessages, crosslinkerStubs} from "../js/load-spectrum";
+import {annotatorReadable, protocolHasStubs} from "../js/stub-fallback";
 import {SpectrumIdentificationProtocol} from "../js/clms-model/mzidentml-metadata/spectrum-identification-protocol";
 import {SearchModification} from "../js/clms-model/mzidentml-metadata/search-modification";
 import {DataSettingsView} from "../js/views/xispec/DataSettingsView";
@@ -409,7 +410,7 @@ export async function testSetup() {
         const req = wire(buildAnnotationRequest(match));
         assert.deepEqual(req.annotation.crosslinker.stubs1, []);
         assert.deepEqual(req.annotation.crosslinker.stubs2, []);
-        assert.notOk(match.spectrumIdentificationProtocol.hasCrosslinkerStubs, "protocol has no stubs, so nothing is missing");
+        assert.notOk(protocolHasStubs(match.spectrumIdentificationProtocol.searchModifications), "protocol has no stubs, so nothing is missing");
     });
 
     test("Da fragment tolerance from the protocol", function (assert) {
@@ -642,15 +643,17 @@ export async function testSetup() {
         assert.notOk(stubs.unresolved);
     });
 
-    test("crosslinker mod whose search modification can't be found, or is ambiguous: no stubs, unresolved", function (assert) {
+    test("crosslinker mod whose search modification can't be found: unresolved; shared id with different stubs: all used", function (assert) {
         const unknown = fakeMzidMatch(xlPeptides("XL_donor", "missing"),
             {spectrumIdentificationProtocol: sipWithSearchMods([["XL_donor", dsso]])});
         assert.deepEqual(crosslinkerStubs(unknown), {stubs1: dsso, stubs2: [], unresolved: true});
 
         const ambiguous = fakeMzidMatch(xlPeptides("XL_donor", "XL_donor"),
             {spectrumIdentificationProtocol: sipWithSearchMods([["XL_donor", dsso], ["XL_donor", "S:1:A"]])});
-        assert.deepEqual(crosslinkerStubs(ambiguous), {stubs1: [], stubs2: [], unresolved: true},
-            "same id with different stubs: neither is used");
+        assert.deepEqual(crosslinkerStubs(ambiguous), {stubs1: [...dsso, "S:1:A"], stubs2: [...dsso, "S:1:A"], unresolved: false},
+            "same id with different stubs: all are used");
+        assert.deepEqual(crosslinkerStubMessages(ambiguous).map(m => m.code), ["ambiguousReference", "conflictingDefinition"],
+            "with formatting warnings");
 
         const repeated = fakeMzidMatch(xlPeptides("XL_donor", "XL_donor"),
             {spectrumIdentificationProtocol: sipWithSearchMods([["XL_donor", dsso], ["XL_donor", dsso.slice()]])});
@@ -663,13 +666,13 @@ export async function testSetup() {
 
     test("non-cleavable crosslinker: no stubs, resolved; linear peptide: no stubs", function (assert) {
         const sip = sipWithSearchMods([["XL_donor", undefined], ["XL_acceptor", undefined]]);
-        assert.notOk(sip.hasCrosslinkerStubs);
+        assert.notOk(protocolHasStubs(sip.searchModifications));
         assert.deepEqual(crosslinkerStubs(fakeMzidMatch(xlPeptides("XL_donor", "XL_acceptor"),
             {spectrumIdentificationProtocol: sip})), {stubs1: [], stubs2: [], unresolved: false});
         const linear = new Peptide({id: 1, u_id: "1", seq: "MEK", m_ps: [1], m_as: [{"UNIMOD:35": "Oxidation"}], m_ms: [15.9949], cl_m: 0});
         assert.deepEqual(crosslinkerStubs(fakeMzidMatch([linear], {spectrumIdentificationProtocol: sip})),
             {stubs1: [], stubs2: [], unresolved: false});
-        assert.ok(sipWithSearchMods([["XL_donor", "S:1:A"]]).hasCrosslinkerStubs);
+        assert.ok(protocolHasStubs(sipWithSearchMods([["XL_donor", "S:1:A"]]).searchModifications));
     });
 
     test("looplink: stubs of both crosslinker mods, without duplicates", function (assert) {
@@ -679,6 +682,98 @@ export async function testSetup() {
         const sip = sipWithSearchMods([["XL_donor", ["S:82.041865:O", "A:1:B"]], ["XL_acceptor", ["O:0:S", "A:1:B"]]]);
         assert.deepEqual(crosslinkerStubs(fakeMzidMatch([loop], {spectrumIdentificationProtocol: sip})),
             {stubs1: ["S:82.041865:O", "A:1:B", "O:0:S"], stubs2: [], unresolved: false});
+    });
+
+    // Protocol-level fallback (no own stubs and no MS:1003393 reference on the crosslinker modifications).
+    // A protocol whose search modifications have the given accessions
+    const sipWithAccessions = (accessionsList) => new SpectrumIdentificationProtocol({id: 0, sip_ref: "SIP", upload_id: 1}, [],
+        accessionsList.map((accessions, i) => new SearchModification({id: i, upload_id: 1, protocol_id: 0, accessions})));
+    const SDA = ["S:82.041865:O", "O:0:S"];
+    // a crosslinked pair whose crosslinker modifications have only these extra CV terms (e.g. a reagent accession)
+    const unreferencedPair = (extra = {}) => [
+        new Peptide({id: 1, u_id: "1", seq: "AKT", m_ps: [2], m_as: [{"MS:1002509": 1, ...extra}], m_ms: [158.0038], cl_m: 158.0038}),
+        new Peptide({id: 2, u_id: "1", seq: "KMR", m_ps: [1], m_as: [{"MS:1002510": 1, ...extra}], m_ms: [0], cl_m: 0}),
+    ];
+    const twoReagents = () => sipWithAccessions([
+        {"MS:1002509": "1", "XLMOD:02010": "DSSO", "MS:1003390": dsso},
+        {"MS:1002510": "1", "XLMOD:02010": "DSSO", "MS:1003390": dsso},
+        {"MS:1002509": "2", "XLMOD:02008": "SDA", "MS:1003390": SDA[0]},
+        {"MS:1002510": "2", "XLMOD:02008": "SDA", "MS:1003390": SDA[1]},
+    ]);
+
+    test("fallback, one reagent in the protocol: both peptides get all its stubs", function (assert) {
+        const sip = sipWithAccessions([{"MS:1002509": "1", "MS:1003390": SDA[0]}, {"MS:1002510": "1", "MS:1003390": SDA[1]},
+            {"UNIMOD:35": "Oxidation"}]);
+        const match = fakeMzidMatch(unreferencedPair(), {spectrumIdentificationProtocol: sip, crosslinkerModMass: () => 82.04});
+        assert.deepEqual(crosslinkerStubs(match), {stubs1: SDA, stubs2: SDA, unresolved: false});
+        assert.deepEqual(crosslinkerStubMessages(match), [], "no warning");
+        const req = wire(buildAnnotationRequest(match));
+        assert.deepEqual([req.annotation.crosslinker.stubs1, req.annotation.crosslinker.stubs2], [SDA, SDA], "sent");
+    });
+
+    test("fallback, several reagents: only the stubs of the reagent the match names", function (assert) {
+        const named = fakeMzidMatch(unreferencedPair({"XLMOD:02008": "SDA"}), {spectrumIdentificationProtocol: twoReagents()});
+        assert.deepEqual(crosslinkerStubs(named), {stubs1: SDA, stubs2: SDA, unresolved: false});
+        assert.deepEqual(crosslinkerStubMessages(named), []);
+    });
+
+    test("fallback, several reagents and the match names none of them: no stubs, unresolved, warned", function (assert) {
+        const unnamed = fakeMzidMatch(unreferencedPair(), {spectrumIdentificationProtocol: twoReagents()});
+        assert.deepEqual(crosslinkerStubs(unnamed), {stubs1: [], stubs2: [], unresolved: true}, "never guessed (e.g. from mass)");
+        assert.deepEqual(crosslinkerStubMessages(unnamed).map(m => m.code), ["unidentifiedReagent"]);
+        const other = fakeMzidMatch(unreferencedPair({"XLMOD:99999": "BS3"}), {spectrumIdentificationProtocol: twoReagents()});
+        assert.deepEqual(crosslinkerStubs(other), {stubs1: [], stubs2: [], unresolved: true});
+        assert.deepEqual(crosslinkerStubMessages(other).map(m => m.code), ["noFallbackCandidate"]);
+        const text = crosslinkerStubMessages(unnamed)[0].text;
+        assert.ok(text.startsWith("mzIdentML formatting warning: Spectrum annotation (protocol SIP): "), text);
+    });
+
+    test("fallback for one peptide only: it gets all the match's stubs, silently", function (assert) {
+        const sip = sipWithAccessions([{"MS:1003392": "XL_donor", "MS:1002509": "1", "MS:1003390": dsso},
+            {"MS:1003392": "XL_acceptor", "MS:1002510": "1", "MS:1003390": dsso}]);
+        const peps = [
+            new Peptide({id: 1, u_id: "1", seq: "AKT", m_ps: [2],
+                m_as: [{"MS:1002509": 1, "MS:1003390": "A:54.0105647:ST"}], m_ms: [158.0038], cl_m: 158.0038}),
+            new Peptide({id: 2, u_id: "1", seq: "KMR", m_ps: [1], m_as: [{"MS:1002510": 1}], m_ms: [0], cl_m: 0}),
+        ];
+        const match = fakeMzidMatch(peps, {spectrumIdentificationProtocol: sip});
+        assert.deepEqual(crosslinkerStubs(match), {stubs1: ["A:54.0105647:ST"], stubs2: ["A:54.0105647:ST", ...dsso.slice(1)],
+            unresolved: false});
+        assert.deepEqual(crosslinkerStubMessages(match), []);
+    });
+
+    test("stubs the annotator can't read are dropped, with a warning; the others are kept", function (assert) {
+        for (const ok of ["A:54.0105647:ST", "S:-1.5e2:A", "s:0:A", "1: 54 :A", "A:1_000.5:S"]) {
+            assert.true(annotatorReadable(ok), JSON.stringify(ok));
+        }
+        for (const bad of ["A:54.01", "A:54.01:S:T", "AB:54.01:S", ":54.01:S", "A:x:S", "A::S", "Ä:1:S", 54, null]) {
+            assert.false(annotatorReadable(bad), JSON.stringify(bad));
+        }
+        const pep = new Peptide({id: 1, u_id: "1", seq: "AKT", m_ps: [2],
+            m_as: [{"MS:1002509": 1, "MS:1003390": ["A:54.0105647:ST", "A:54.01", "S:103.9932001:A"]}], m_ms: [158.0038], cl_m: 158.0038});
+        const match = fakeMzidMatch([pep], {spectrumIdentificationProtocol: sipWithSearchMods([])});
+        assert.deepEqual(crosslinkerStubs(match).stubs1, ["A:54.0105647:ST", "S:103.9932001:A"]);
+        const messages = crosslinkerStubMessages(match);
+        assert.deepEqual(messages.map(m => m.code), ["invalidDefinition"]);
+        assert.ok(messages[0].text.includes("\"A:54.01\""), messages[0].text);
+    });
+
+    test("broken reference: warned only if the protocol has stubs", function (assert) {
+        const withStubs = fakeMzidMatch(xlPeptides("XL_donor", "missing"),
+            {spectrumIdentificationProtocol: sipWithSearchMods([["XL_donor", dsso]])});
+        assert.deepEqual(crosslinkerStubMessages(withStubs).map(m => m.code), ["brokenReference"]);
+        const withoutStubs = fakeMzidMatch(xlPeptides("XL_donor", "missing"),
+            {spectrumIdentificationProtocol: sipWithSearchMods([["XL_donor", undefined]])});
+        assert.deepEqual(crosslinkerStubMessages(withoutStubs), [], "nothing is missing");
+    });
+
+    test("non-covalent pair (no crosslinker modifications, no crosslinker mass): no stubs, no warning", function (assert) {
+        const peps = [new Peptide({id: 1, u_id: "1", seq: "AKT", m_ps: [], m_as: [], m_ms: [], cl_m: 0}),
+            new Peptide({id: 2, u_id: "1", seq: "KMR", m_ps: [], m_as: [], m_ms: [], cl_m: 0})];
+        const sip = sipWithAccessions([{"MS:1002509": "1", "MS:1003390": SDA[0]}, {"MS:1002510": "1", "MS:1003390": SDA[1]}]);
+        const match = fakeMzidMatch(peps, {spectrumIdentificationProtocol: sip, crosslinkerModMass: () => 0});
+        assert.deepEqual(crosslinkerStubs(match), {stubs1: [], stubs2: [], unresolved: false});
+        assert.deepEqual(crosslinkerStubMessages(match), []);
     });
 
     test("missing modification mass triggers an alert", function (assert) {
