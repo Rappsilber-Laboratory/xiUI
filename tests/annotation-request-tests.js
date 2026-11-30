@@ -6,6 +6,7 @@ import {annotatorReadable, protocolHasStubs} from "../js/stub-fallback";
 import {SpectrumIdentificationProtocol} from "../js/clms-model/mzidentml-metadata/spectrum-identification-protocol";
 import {SearchModification} from "../js/clms-model/mzidentml-metadata/search-modification";
 import {DataSettingsView} from "../js/views/xispec/DataSettingsView";
+import {xiSPECUI} from "../js/views/xispec/xispecui";
 
 /**
  * Tests of the annotation request xiVIEW sends to the annotator (via
@@ -828,6 +829,56 @@ export async function testSetup() {
         assert.deepEqual(applyMzid("AK#S;K#MR", "158.0038", peps, stored), {modMass: "158.0038"}, "residue changed");
         assert.deepEqual(applyMzid("K#MR;AK#T", "158.0038", peps, stored), {modMass: "158.0038"}, "peptides swapped");
         assert.deepEqual(applyMzid("AK#T", "158.0038", peps, stored), {modMass: "158.0038"}, "a peptide removed");
+    });
+
+    // Run fn with the requests DataSettingsView sends ("requestAnnotation") captured instead of sent
+    const capturingRequests = (fn) => {
+        const sent = [];
+        const listener = (json) => sent.push(json);
+        xiSPECUI.vent.on("requestAnnotation", listener);
+        try {
+            fn();
+        } finally {
+            xiSPECUI.vent.off("requestAnnotation", listener);
+        }
+        return sent;
+    };
+
+    test("applying a custom config leaves the shown request unchanged", function (assert) {
+        const stored = {Peptides: [residues("AKT")], annotation: {custom: ["old"], precursorMZ: undefined, crosslinker: {modMass: 1}}};
+        const before = structuredClone(stored);
+        const input = document.createElement("textarea");
+        input.id = "xispec_settingsCustomCfg-input";
+        input.value = "LOSS:a\nLOSS:b";
+        document.body.appendChild(input);
+        let sent;
+        try {
+            sent = capturingRequests(() => DataSettingsView.prototype.applyCustomCfg.call(
+                {model: {get: () => stored}, displayModel: {set: () => {}}}));
+        } finally {
+            input.remove();
+        }
+        assert.strictEqual(sent.length, 1);
+        assert.deepEqual(sent[0].annotation.custom, ["LOSS:a", "LOSS:b"], "the request sent has the custom lines");
+        assert.deepEqual(stored, before, "the shown request is unchanged");
+        assert.deepEqual(Object.keys(sent[0].annotation), Object.keys(stored.annotation), "same keys, in the same order");
+    });
+
+    test("xi2 Apply leaves the shown request and its config unchanged", function (assert) {
+        const stored = {
+            Peptides: [], LinkSite: [], peaks: [{mz: 1, intensity: 1}],
+            annotation: {crosslinkerID: 0, config: {
+                modification: {modifications: [{name: "cm", specificity: ["C"], mass: 57.02, type: "fixed"}]},
+                fragmentation: {losses: [], nterm_ions: ["b"], cterm_ions: ["y"], add_precursor: true},
+                crosslinker: [{name: "BS3", mass: 138.068}], ms2_tol: "20ppm"}}
+        };
+        const before = structuredClone(stored);
+        const form = settingsForm({peps: "AK#T;K#MR", clModMass: "100", preCharge: "3", ms2Tol: "10", tolUnit: "ppm",
+            "mods[]": "cm", "modSpecificities[]": "C", "modMasses[]": "57.02", "ions[]": ["c", "z"]});
+        const sent = DataSettingsView.prototype.form_to_json_request_xi2.call({model: {get: () => stored}}, form);
+        assert.strictEqual(sent.annotation.config.crosslinker[0].mass, 100, "the request built has the form's values");
+        assert.deepEqual(sent.annotation.config.fragmentation.nterm_ions, ["c"]);
+        assert.deepEqual(stored, before, "the shown request is unchanged");
     });
 
     module("Annotation request: golden files");
