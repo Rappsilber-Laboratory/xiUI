@@ -591,9 +591,8 @@ export const DataSettingsView = SettingsView.extend({
             return false;
         };
 
-        // peptideStr ("_" is allowed: mzIdentML modification names that share a CV name but differ in
-        // mass get the mass appended after "_", see annotatorModifications in load-spectrum.js)
-        let invalidChar = invalidChars(formData.get("peps"), /([^GALMFWKQESPVICYHRNDTXa-z:;#\d(.)\-+_]+)/);
+        // peptideStr
+        let invalidChar = invalidChars(formData.get("peps"), /([^GALMFWKQESPVICYHRNDTXa-z:;#\d(.)\-+]+)/);
         if (invalidChar) {
             alert("Invalid character(s) in peptide sequence: " + invalidChar);
             return false;

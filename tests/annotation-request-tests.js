@@ -787,22 +787,6 @@ export async function testSetup() {
 
     module("Spectrum settings form (DataSettingsView)");
 
-    const validForm = (peps) => settingsForm({peps, clModMass: "158.0038", preCharge: "3", ms2Tol: "20"});
-
-    test("a modification name with a mass appended after \"_\" passes the form check", function (assert) {
-        const check = DataSettingsView.prototype.checkInputsForValidity;
-        let ok;
-        const alerts = withAlertStub(() => {
-            ok = check.call({}, validForm("AK(xlink:dsso_54.0105647)T#;K(xlink:dsso_minus18.01)MR#"));
-        });
-        assert.true(ok);
-        assert.deepEqual(alerts, []);
-        withAlertStub(() => {
-            ok = check.call({}, validForm("AK$T#"));
-        });
-        assert.false(ok, "other characters are still rejected");
-    });
-
     // form_to_json_request (mzIdentML Apply) with the form holding the given peptides and crosslinker mass,
     // and the shown request's crosslinker block
     const applyMzid = (peps, clModMass, storedPeptides, storedCrosslinker) => {
