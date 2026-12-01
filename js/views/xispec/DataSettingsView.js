@@ -538,6 +538,21 @@ export const DataSettingsView = SettingsView.extend({
         }
         // annotation block - crosslinker
         let crosslinkerJSON = {"modMass": form["clModMass"].value};
+        // Keep the match's cleavage stubs (not on the form), as copies, only while the form still has the
+        // same peptide residues and crosslinker mass. Masses are compared as numbers: the stored one is a
+        // number, or the form text of an earlier apply, and the form shows String(number), which is exact.
+        const stored = this.model.get("JSONrequest");
+        const storedCrosslinker = stored.annotation.crosslinker || {};
+        const mass = v => (typeof v === "number" || (typeof v === "string" && v.trim() !== "")) ? Number(v) : NaN;
+        const residues = peptides => JSON.stringify(peptides.map(p => p.sequence.map(aa => aa.aminoAcid).join("")));
+        if (mass(form["clModMass"].value) === mass(storedCrosslinker.modMass)
+            && residues(peptidesJSON) === residues(stored.Peptides || [])) {
+            for (const key of ["stubs1", "stubs2"]) {
+                if (Array.isArray(storedCrosslinker[key]) && storedCrosslinker[key].length > 0) {
+                    crosslinkerJSON[key] = storedCrosslinker[key].slice();
+                }
+            }
+        }
         // annotation block - tolerance
         let toleranceJSON = {
             "tolerance": parseFloat(form["ms2Tol"].value),
